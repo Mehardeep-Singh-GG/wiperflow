@@ -12,3 +12,9 @@ build/
 .env
 .env.*
 xcuserdata/
+windows/node_modules/
+windows/dist/
+windows/src-tauri/target/
+windows/src-tauri/resources/whisper/
+*.dmg
+*.exe

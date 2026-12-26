@@ -171,6 +171,8 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
         menu.addItem(.separator())
 
         menu.addItem(makeItem("Open WiperFlow Dashboard", action: #selector(handleOpenDashboard)))
+        let updateTitle = state.availableUpdate.map { "Install Update (\($0.tagName))…" } ?? "Check for Updates…"
+        menu.addItem(makeItem(updateTitle, action: #selector(handleCheckUpdates)))
         menu.addItem(makeItem("Quit WiperFlow", action: #selector(handleQuit), keyEquivalent: "q"))
     }
 
@@ -240,6 +242,18 @@ public final class MenuBarController: NSObject, NSMenuDelegate {
     @objc private func handleOpenDashboard() {
         NSApp.activate(ignoringOtherApps: true)
         onOpenDashboard?()
+    }
+
+    @objc private func handleCheckUpdates() {
+        Task { @MainActor in
+            if state.availableUpdate != nil {
+                NSApp.activate(ignoringOtherApps: true)
+                state.selectedTab = .settings
+                onOpenDashboard?()
+            } else {
+                await state.onCheckForUpdates?(true)
+            }
+        }
     }
 
     @objc private func handleQuit() {

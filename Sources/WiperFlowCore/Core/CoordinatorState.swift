@@ -68,6 +68,13 @@ public final class CoordinatorState {
     public var isTestingMic: Bool = false
     public var isDownloadingOnboardingModels: Bool = false
 
+    // Software Updates
+    public var availableUpdate: AppReleaseInfo? = nil
+    public var isCheckingForUpdates: Bool = false
+    public var isInstallingUpdate: Bool = false
+    public var updateDownloadProgress: Double = 0
+    public var updateStatusMessage: String? = nil
+
     // Sandbox / Transform Tester
     public var transformSandboxInput: String = ""
     public var transformSandboxOutput: String = ""
@@ -130,6 +137,8 @@ public final class CoordinatorState {
     public var onSaveAPIKey: ((KeychainService.KeyName, String) -> Void)?
     public var onDeleteAPIKey: ((KeychainService.KeyName) -> Void)?
     public var onHasAPIKey: ((KeychainService.KeyName) -> Bool)?
+    public var onCheckForUpdates: ((Bool) async -> Void)?
+    public var onInstallUpdate: (() async -> Void)?
     public var onQuitApp: (() -> Void)?
 
     public init(settings: SettingsStore = SettingsStore()) {

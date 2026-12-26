@@ -188,6 +188,17 @@ public final class AppCoordinator {
         Task {
             await warmupEngines()
         }
+
+        // Non-blocking throttled update check (every 6 hours when enabled)
+        if state.settings.autoCheckUpdates {
+            let nowTs = Date().timeIntervalSince1970
+            if nowTs - state.settings.lastUpdateCheckAt >= 21_600 {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(4))
+                    await self?.checkForUpdates(manual: false)
+                }
+            }
+        }
     }
 
     public func shutdown() {
@@ -495,7 +506,7 @@ public final class AppCoordinator {
             guard let self else { return }
             let switchToMultilingual = self.state.settings.fastModeEnabled
             self.state.settings.applySpeedPreset(multilingual: switchToMultilingual)
-            let label = switchToMultilingual ? "Hinglish + EN (Apex Q5, ~1.1s)" : "Fast EN (Small Q5, ~330ms)"
+            let label = switchToMultilingual ? "Hinglish + EN (Apex Q5, ~500ms)" : "Fast EN (Small Q5, ~170ms)"
             self.state.showToast("Switched to \(label)")
             Task { await self.restartWhisperServer() }
         }
@@ -524,6 +535,12 @@ public final class AppCoordinator {
         }
         state.onHasAPIKey = { key in
             KeychainService.shared.hasKey(key)
+        }
+        state.onCheckForUpdates = { [weak self] manual in
+            await self?.checkForUpdates(manual: manual)
+        }
+        state.onInstallUpdate = { [weak self] in
+            await self?.installAvailableUpdate()
         }
         state.onQuitApp = {
             NSApp.terminate(nil)
@@ -892,6 +909,15 @@ public final class AppCoordinator {
         guard captured.durationSec >= 0.2 else {
             state.phase = .cancelled
             hudController.update(HUDStateSnapshot(phase: .cancelled, statusMessage: "Too short"), position: state.settings.hudPosition)
+            menuBarController.updateStatus(phase: .idle, mode: mode)
+            if destinationURL == nil { try? FileManager.default.removeItem(at: captured.wavURL) }
+            return
+        }
+
+        // Instant 0ms voice activity gate: skip ASR completely on brief silence / accidental taps.
+        if captured.durationSec < 1.5 && !AudioCaptureEngine.hasVoiceActivity(in: captured.samples) {
+            state.phase = .cancelled
+            hudController.update(HUDStateSnapshot(phase: .cancelled, statusMessage: "No speech detected"), position: state.settings.hudPosition)
             menuBarController.updateStatus(phase: .idle, mode: mode)
             if destinationURL == nil { try? FileManager.default.removeItem(at: captured.wavURL) }
             return
@@ -1609,6 +1635,63 @@ public final class AppCoordinator {
     public func openRecordingsFolder() {
         let dir = Self.recordingsDirectoryURL()
         NSWorkspace.shared.open(dir)
+    }
+
+    // MARK: - Software Updates (GitHub Releases)
+
+    public func checkForUpdates(manual: Bool) async {
+        guard !state.isCheckingForUpdates else { return }
+        state.isCheckingForUpdates = true
+        defer { state.isCheckingForUpdates = false }
+        if manual {
+            state.updateStatusMessage = "Checking GitHub Releases…"
+        }
+        do {
+            let latest = try await UpdateService.checkLatestRelease()
+            state.settings.lastUpdateCheckAt = Date().timeIntervalSince1970
+            if let latest, UpdateService.isVersion(latest.version, newerThan: UpdateService.currentVersion) {
+                state.availableUpdate = latest
+                state.updateStatusMessage = "Update \(latest.tagName) is ready to install."
+                if manual {
+                    state.showToast("New version \(latest.tagName) available!")
+                }
+            } else {
+                state.availableUpdate = nil
+                state.updateStatusMessage = "You're up to date (v\(UpdateService.currentVersion))."
+                if manual {
+                    state.showToast("WiperFlow v\(UpdateService.currentVersion) is up to date")
+                }
+            }
+        } catch {
+            state.updateStatusMessage = "Update check failed: \(error.localizedDescription)"
+            if manual {
+                state.showToast("Update check failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    public func installAvailableUpdate() async {
+        guard let release = state.availableUpdate, !state.isInstallingUpdate else { return }
+        state.isInstallingUpdate = true
+        state.updateDownloadProgress = 0.01
+        state.updateStatusMessage = "Downloading \(release.tagName)…"
+        do {
+            try await UpdateService.downloadAndInstall(release) { [weak self] progress in
+                Task { @MainActor in
+                    self?.state.updateDownloadProgress = progress
+                    if progress >= 0.92 {
+                        self?.state.updateStatusMessage = "Verifying signature & installing…"
+                    } else if progress >= 0.88 {
+                        self?.state.updateStatusMessage = "Verifying SHA-256 checksum…"
+                    }
+                }
+            }
+        } catch {
+            state.isInstallingUpdate = false
+            state.updateDownloadProgress = 0
+            state.updateStatusMessage = "Update failed: \(error.localizedDescription)"
+            state.showToast("Update failed: \(error.localizedDescription)")
+        }
     }
 
     // MARK: - Launch at Login, Mic Test & Onboarding

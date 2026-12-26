@@ -256,7 +256,7 @@ public enum DeterministicTextProcessor {
         }
 
         // Default brand & technical vocabulary so proper nouns stay crisp on Indian English / Hinglish.
-        for defaultTerm in ["Hinglish", "WiperFlow", "Wispr Flow", "fn key", "macOS", "Apple Silicon", "GitHub", "Swift", "Xcode"] {
+        for defaultTerm in ["Hinglish", "WiperFlow", "Wispr Flow", "latency", "accuracy", "Windows", "fn key", "macOS", "Apple Silicon", "GitHub", "Swift"] {
             appendTerm(defaultTerm)
         }
 

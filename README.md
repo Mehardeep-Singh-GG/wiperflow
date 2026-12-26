@@ -1,27 +1,31 @@
 # WiperFlow
 
-A fast, private, native macOS voice dictation & AI voice workspace built in Swift, SwiftUI, and AppKit — zero Electron.
+A fast, private, local-first voice dictation & AI voice workspace for **macOS** (native Swift, SwiftUI & AppKit — zero Electron) and **Windows** (lightweight Tauri v2: Rust + React/TS).
 
-Runs 100% locally on Apple Silicon using Metal-accelerated `whisper.cpp`, on-device Apple Speech & Apple Intelligence, and optional Bring-Your-Own-Key (BYOK) cloud engines.
+Runs 100% locally using Metal / CUDA / CPU-accelerated `whisper.cpp`, on-device Apple Speech & Apple Intelligence on macOS, and optional Bring-Your-Own-Key (BYOK) cloud engines.
 
-## What's New in v1.0.0
+## What's New in v1.1.0
 
-- **Background pause-chunked streaming + live pill captions** — On long dictations (10–90s+), WiperFlow transcribes completed speech segments in the background during natural pauses and streams live text inside the Dynamic Island pill, cutting post-release wait dramatically.
-- **Screen-aware vocabulary & smarter Hinglish cleanup** — Extracts identifiers and proper nouns from the active window title and surrounding text directly into Whisper's prompt, strips comma-less spoken fillers (`like you know`), and preserves Romanized Hinglish in Voice Edit (`⌥ + fn`) and AI Polish.
-- **Per-app auto-mode switching** — Assign **🇮🇳 Hinglish + EN**, **⚡ Fast EN**, or **Follow Top Bar** per app in **Style Profiles**. Switching apps pre-warms the right model while you speak.
-- **Zero-dependency packaging & onboarding** — Bundles `whisper-server` + ggml Metal backends inside `WiperFlow.app/Contents/Helpers/whisper/`, adds a 1-click **First-Run Setup** model download card, a **Launch at Login** switch, a live **Test Mic** meter, a stable local signing cert helper, and a DMG packager.
+- **2.6–2.9× faster local Hinglish & English dictation on macOS** — Tuned `-ac 640 -bo 2 -bs 2` with Silero VAD (`-vt 0.30 -vspd 150 -vsd 500 -vp 180`) cuts real 4–7s Hinglish dictation to **`439–555ms`** (beating typical cloud dictation latency) and Fast EN (`small-q5_1`) to **`123–252ms`**, with **`0`** hallucinations on silence (`13ms`) and safe auto-chunking (`> 11.2s`) for long clips (`22.8s` transcribed cleanly with zero truncation).
+- **Windows desktop port (`windows/`)** — Full-parity Tauri v2 Windows app featuring `whisper-server.exe` bundling, optional 1-click **NVIDIA CUDA 12.4** acceleration pack, `WH_KEYBOARD_LL` global hotkeys (`Right Alt`, `Ctrl+Win`, `Right Ctrl`, `Alt+Space`), `SendInput` auto-paste with clipboard restore, quiet-mic normalization, raw WAV backups, Dictionary, Snippets, Style Profiles, Transforms, Scratchpad, Insights, and Launch at Login.
+- **Cross-platform GitHub Releases auto-updater** — Both macOS and Windows check GitHub Releases automatically every 6 hours, verify **SHA-256 checksums** (`checksums.txt`), and install updates with 1 click and relaunch.
+- **Automated multi-platform Release CI** — Tagging `v*` triggers `.github/workflows/release.yml` to build & publish `WiperFlow-Setup-vX.Y.Z-x64.exe`, `WiperFlow-vX.Y.Z-win-x64-portable.zip`, `WiperFlow-vX.Y.Z-arm64.dmg`, and `checksums.txt`.
+
+## Downloads
+
+Grab the latest installers from [GitHub Releases](https://github.com/Mehardeep-Singh-GG/wiperflow/releases):
+- **macOS (Apple Silicon)**: `WiperFlow-v1.1.0-arm64.dmg`
+- **Windows (x64 Installer)**: `WiperFlow-Setup-v1.1.0-x64.exe`
+- **Windows (x64 Portable)**: `WiperFlow-v1.1.0-win-x64-portable.zip`
 
 ## Core Features
 
-- **Wispr-grade global `fn` hotkey** — Triple-layer listener (`IOHIDManager` + `CGEventTap` + `NSEvent` fallback):
-  - Hold **`fn`** to dictate; release anywhere to auto-paste.
-  - Double-tap **`fn`** (or press **`fn + Space`**) to lock hands-free mode; tap **`fn`** to stop.
-  - **`⌥ + fn`** for Voice Edit mode (English or Hinglish spoken instructions).
-  - **`⇧ + fn`** for Translate → English mode.
-  - **`Esc`** cancels immediately.
+- **Wispr-grade global hotkeys**:
+  - **macOS**: Hold **`fn`** to dictate; double-tap **`fn`** (or **`fn + Space`**) for hands-free; **`⌥ + fn`** Voice Edit; **`⇧ + fn`** Translate → EN; **`Esc`** cancel.
+  - **Windows**: Hold **`Right Alt`** (configurable to `Ctrl+Win`, `Right Ctrl`, or `Alt+Space`) to dictate; double-tap for hands-free; **`Esc`** cancel.
 - **Two instant 1-click local modes** in the top bar:
-  - **🇮🇳 Hinglish + EN** — Romanized Hinglish & English code-switching via `Whisper-Hindi2Hinglish-Apex` (`~1.1s` local on Metal, zero Devanagari drift).
-  - **⚡ Fast EN · Metal** — High-accuracy Indian/US English via `ggml-small-q5_1` (`~330ms` local on Metal).
+  - **🇮🇳 Hinglish + EN** — Romanized Hinglish & English code-switching via `Whisper-Hindi2Hinglish-Apex` (`~440–555ms` local on Apple Silicon Metal, zero Devanagari drift).
+  - **⚡ Fast EN · Metal** — High-accuracy Indian/US English via `ggml-small-q5_1` (`~123–252ms` local on Apple Silicon Metal).
 - **Quiet-mic normalization & fluid waveform HUD** — Automatic soft-limited speech gain normalization (up to `+18 dB` on quiet laptop mics, untouched on silence) paired with a responsive center-outward Dynamic Island pill.
 - **Always-safe raw audio backups** — Saves the last 100 local `.wav` recordings (and auto-preserves audio if transcription ever fails) so you can **play**, **download (`.wav`)**, or **re-transcribe** any dictation in 1 click.
 - **Smart consecutive-dictation spacing** — Uses Accessibility caret inspection (with an app/window fallback for Electron/webviews) so back-to-back dictations never glue together.

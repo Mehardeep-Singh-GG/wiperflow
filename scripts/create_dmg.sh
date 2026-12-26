@@ -2,8 +2,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+WIPERFLOW_VERSION="${WIPERFLOW_VERSION:-1.1.0}"
 APP_PATH="$ROOT/build/WiperFlow.app"
-DMG_PATH="$ROOT/build/WiperFlow-v1.0.0-arm64.dmg"
+DMG_PATH="$ROOT/build/WiperFlow-v${WIPERFLOW_VERSION}-arm64.dmg"
 
 if [[ ! -d "$APP_PATH" ]]; then
   echo "ERROR: $APP_PATH not found. Run ./scripts/bundle_app.sh release first." >&2

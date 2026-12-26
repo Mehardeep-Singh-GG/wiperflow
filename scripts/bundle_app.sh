@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 BUILD_CONFIG="${1:-release}"
+WIPERFLOW_VERSION="${WIPERFLOW_VERSION:-1.1.0}"
+WIPERFLOW_BUILD="${WIPERFLOW_BUILD:-2}"
 APP_DIR="$ROOT/build/WiperFlow.app"
 CONTENTS="$APP_DIR/Contents"
 MACOS_DIR="$CONTENTS/MacOS"
@@ -101,7 +103,7 @@ if [[ -x /opt/homebrew/bin/whisper-server ]]; then
   fi
 fi
 
-cat > "$CONTENTS/Info.plist" << 'EOF'
+cat > "$CONTENTS/Info.plist" << EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -123,9 +125,9 @@ cat > "$CONTENTS/Info.plist" << 'EOF'
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${WIPERFLOW_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${WIPERFLOW_BUILD}</string>
     <key>LSMinimumSystemVersion</key>
     <string>15.0</string>
     <key>NSHighResolutionCapable</key>

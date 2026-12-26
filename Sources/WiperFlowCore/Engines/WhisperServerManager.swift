@@ -141,8 +141,17 @@ public final class WhisperServerManager: @unchecked Sendable {
                 name: "Whisper Hinglish Apex (Q5_0 · Recommended)",
                 fileName: "ggml-apex-hinglish-q5_0.bin",
                 sizeBytes: 574_041_195,
-                summary: "Hinglish + EN (Roman script) · Best accuracy (~1.1s on Apple Silicon)",
+                summary: "Hinglish + EN (Roman script) · ~500ms on Apple Silicon Metal",
                 url: "https://huggingface.co/Marquestra/Whisper-Hindi2Hinglish-Apex-GGML/resolve/main/ggml-apex-hinglish-q5_0.bin",
+                isVAD: false
+            ),
+            (
+                id: "apex-hinglish-q8_0",
+                name: "Whisper Hinglish Apex (Q8_0 · Studio)",
+                fileName: "ggml-apex-hinglish-q8_0.bin",
+                sizeBytes: 874_188_075,
+                summary: "Hinglish + EN (Roman script) · Higher-precision 8-bit weights (optional)",
+                url: "https://huggingface.co/Marquestra/Whisper-Hindi2Hinglish-Apex-GGML/resolve/main/ggml-apex-hinglish-q8_0.bin",
                 isVAD: false
             ),
             (
@@ -159,7 +168,7 @@ public final class WhisperServerManager: @unchecked Sendable {
                 name: "Whisper Small (Q5_1 · Fast EN)",
                 fileName: "ggml-small-q5_1.bin",
                 sizeBytes: 190_085_487,
-                summary: "99 languages · Fastest accurate pure EN on Apple Silicon (~330ms)",
+                summary: "99 languages · Blazing pure EN on Apple Silicon (~170ms)",
                 url: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-small-q5_1.bin",
                 isVAD: false
             ),
@@ -464,14 +473,15 @@ public final class WhisperServerManager: @unchecked Sendable {
             "-fa",
             "-sns",
             "-nf",
-            "-bo", "1",
-            "-bs", "1",
+            "-ac", "640",
+            "-bo", "2",
+            "-bs", "2",
             "-nt",
             "-t", "8"
         ]
 
         if let vadPath = Self.installedVADModelPath() {
-            args.append(contentsOf: ["--vad", "-vm", vadPath, "-vt", "0.25", "-vspd", "120"])
+            args.append(contentsOf: ["--vad", "-vm", vadPath, "-vt", "0.30", "-vspd", "150", "-vsd", "500", "-vp", "180"])
         }
 
         let proc = Process()
@@ -548,8 +558,115 @@ public final class WhisperServerManager: @unchecked Sendable {
 
     // MARK: - Inference
 
+    /// Max duration (in seconds) sent to `-ac 640` (12.8s encoder window) in a single call.
+    /// Longer recordings are safely split at natural quiet pauses into `<= 10.5s` segments.
+    public static let safeSingleChunkMaxSec: Double = 11.2
+
     /// Transcribes a WAV file using `POST /inference` (multipart/form-data) on the local whisper-server.
+    /// Automatically chunks recordings longer than `11.2s` so `-ac 640` never truncates or repeats long clips.
     public func transcribe(
+        wavURL: URL,
+        language: String = "auto",
+        translateToEnglish: Bool = false,
+        initialPrompt: String? = nil
+    ) async throws -> ASRResult {
+        if let decoded = AudioCaptureEngine.readWAVSamples(from: wavURL) {
+            let maxSingleSamples = Int(Self.safeSingleChunkMaxSec * Double(decoded.sampleRate))
+            if decoded.samples.count > maxSingleSamples {
+                return try await transcribeChunked(
+                    samples: decoded.samples,
+                    sampleRate: decoded.sampleRate,
+                    language: language,
+                    translateToEnglish: translateToEnglish,
+                    initialPrompt: initialPrompt
+                )
+            }
+        }
+        return try await transcribeSingleWAV(
+            wavURL: wavURL,
+            language: language,
+            translateToEnglish: translateToEnglish,
+            initialPrompt: initialPrompt
+        )
+    }
+
+    private func transcribeChunked(
+        samples: [Float],
+        sampleRate: Int,
+        language: String,
+        translateToEnglish: Bool,
+        initialPrompt: String?
+    ) async throws -> ASRResult {
+        let totalStart = CFAbsoluteTimeGetCurrent()
+        let basePrompt = initialPrompt?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let minChunk = Int(6.5 * Double(sampleRate))
+        let hardMax = Int(10.5 * Double(sampleRate))
+        let maxSingle = Int(Self.safeSingleChunkMaxSec * Double(sampleRate))
+
+        var cursor = 0
+        var texts: [String] = []
+        var detectedLang = language.isEmpty ? "auto" : language
+        var engineLabel = engineDisplayLabel()
+
+        while cursor < samples.count {
+            let remaining = samples.count - cursor
+            let splitCount: Int
+            if remaining <= maxSingle {
+                splitCount = remaining
+            } else {
+                let windowEnd = min(samples.count, cursor + hardMax)
+                let slice = Array(samples[cursor..<windowEnd])
+                splitCount = AudioCaptureEngine.findQuietSplitOffset(
+                    in: slice,
+                    minChunkSamples: minChunk,
+                    hardMaxSamples: hardMax,
+                    sampleRate: sampleRate
+                ) ?? min(remaining, hardMax)
+            }
+
+            let chunkSamples = Array(samples[cursor..<(cursor + splitCount)])
+            cursor += max(1, splitCount)
+            guard AudioCaptureEngine.hasVoiceActivity(in: chunkSamples, sampleRate: sampleRate) else {
+                continue
+            }
+
+            let tmpURL = FileManager.default.temporaryDirectory
+                .appendingPathComponent("wiperflow-acchunk-\(UUID().uuidString).wav")
+            defer { try? FileManager.default.removeItem(at: tmpURL) }
+            try AudioCaptureEngine.writeWAVFile(samples: chunkSamples, sampleRate: sampleRate, to: tmpURL)
+
+            let lastTail = texts.last.map { String($0.suffix(80)) } ?? ""
+            let mergedPrompt: String? = {
+                if basePrompt.isEmpty && lastTail.isEmpty { return nil }
+                if lastTail.isEmpty { return basePrompt }
+                if basePrompt.isEmpty { return lastTail }
+                return String("\(basePrompt) \(lastTail)".suffix(195))
+            }()
+
+            let res = try await transcribeSingleWAV(
+                wavURL: tmpURL,
+                language: language,
+                translateToEnglish: translateToEnglish,
+                initialPrompt: mergedPrompt
+            )
+            let piece = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !piece.isEmpty {
+                texts.append(piece)
+            }
+            detectedLang = res.detectedLanguage
+            engineLabel = res.engineUsed
+        }
+
+        let elapsedMs = (CFAbsoluteTimeGetCurrent() - totalStart) * 1000.0
+        return ASRResult(
+            text: texts.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
+            engineUsed: engineLabel,
+            detectedLanguage: detectedLang,
+            latencyMs: elapsedMs
+        )
+    }
+
+    private func transcribeSingleWAV(
         wavURL: URL,
         language: String = "auto",
         translateToEnglish: Bool = false,
@@ -684,7 +801,9 @@ public final class WhisperServerManager: @unchecked Sendable {
 
     private func engineDisplayLabel() -> String {
         let modelName = URL(fileURLWithPath: currentModelPath ?? "").lastPathComponent.lowercased()
-        if modelName.contains("apex-hinglish") {
+        if modelName.contains("apex-hinglish") && modelName.contains("q8") {
+            return "Whisper Hinglish Apex Q8 (Metal)"
+        } else if modelName.contains("apex-hinglish") {
             return "Whisper Hinglish Apex (Metal)"
         } else if modelName.contains("hinglish-swift") {
             return "Whisper Hinglish Swift (Metal)"

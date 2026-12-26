@@ -446,12 +446,12 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         return (Array(capturedSamples[clamped..<total]), total)
     }
 
-    /// Finds a natural quiet pause offset to split long recordings for background chunked streaming.
+    /// Finds a natural quiet pause offset to split long recordings for safe `-ac 640` chunking & streaming.
     /// Returns `nil` when shorter than `minChunkSamples` (zero overhead on short dictations).
     public static func findQuietSplitOffset(
         in samples: [Float],
-        minChunkSamples: Int = 160_000,
-        hardMaxSamples: Int = 320_000,
+        minChunkSamples: Int = 104_000,
+        hardMaxSamples: Int = 168_000,
         sampleRate: Int = 16_000
     ) -> Int? {
         let count = samples.count
@@ -477,10 +477,10 @@ public final class AudioCaptureEngine: @unchecked Sendable {
             }
         }
 
-        // 2. If user talks non-stop past hardMaxSamples (20s), split at the quietest 0.25s dip in the trailing 3.0s.
+        // 2. If user talks non-stop past hardMaxSamples (10.5s), split at the quietest 0.25s dip in the trailing 2.5s.
         if count >= hardMaxSamples {
             let dipWin = max(1, Int(Double(sampleRate) * 0.25))
-            let dipStart = max(0, count - Int(Double(sampleRate) * 3.0))
+            let dipStart = max(0, count - Int(Double(sampleRate) * 2.5))
             var bestOffset = count - (dipWin / 2)
             var bestRMS = Double.greatestFiniteMagnitude
             var pos = dipStart
@@ -501,6 +501,101 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         }
 
         return nil
+    }
+
+    /// Fast 0ms local energy gate that rejects pure silence or low room hiss before invoking ASR.
+    public static func hasVoiceActivity(in samples: [Float], sampleRate: Int = 16_000) -> Bool {
+        guard !samples.isEmpty else { return false }
+        var peak: Float = 0
+        for s in samples {
+            let a = abs(s)
+            if a > peak { peak = a }
+        }
+        guard peak >= 0.008 else { return false }
+
+        let frameLen = max(1, sampleRate / 50) // 20ms frames
+        let frameCount = samples.count / frameLen
+        guard frameCount > 0 else { return peak >= 0.015 }
+
+        var activeFrames = 0
+        for f in 0..<frameCount {
+            let start = f * frameLen
+            var sumSq: Double = 0
+            for i in start..<(start + frameLen) {
+                let s = Double(samples[i])
+                sumSq += s * s
+            }
+            let rms = sqrt(sumSq / Double(frameLen))
+            if rms > 0.006 {
+                activeFrames += 1
+            }
+        }
+        return Double(activeFrames) / Double(frameCount) >= 0.02
+    }
+
+    /// Decodes a 16-bit PCM RIFF/WAVE file into Float32 mono samples (`-1.0...1.0`) and its sample rate.
+    public static func readWAVSamples(from url: URL) -> (samples: [Float], sampleRate: Int)? {
+        guard let data = try? Data(contentsOf: url), data.count >= 44 else { return nil }
+        let bytes = [UInt8](data)
+        guard String(bytes: bytes[0..<4], encoding: .ascii) == "RIFF",
+              String(bytes: bytes[8..<12], encoding: .ascii) == "WAVE" else {
+            return nil
+        }
+
+        func readU16(_ offset: Int) -> UInt16 {
+            UInt16(bytes[offset]) | (UInt16(bytes[offset + 1]) << 8)
+        }
+        func readU32(_ offset: Int) -> UInt32 {
+            UInt32(bytes[offset])
+                | (UInt32(bytes[offset + 1]) << 8)
+                | (UInt32(bytes[offset + 2]) << 16)
+                | (UInt32(bytes[offset + 3]) << 24)
+        }
+
+        var sampleRate = 16_000
+        var channels = 1
+        var bitsPerSample = 16
+        var audioFormat: UInt16 = 1
+        var dataOffset = 0
+        var dataSize = 0
+
+        var cursor = 12
+        while cursor + 8 <= bytes.count {
+            let chunkID = String(bytes: bytes[cursor..<(cursor + 4)], encoding: .ascii) ?? ""
+            let chunkSize = Int(readU32(cursor + 4))
+            let payloadStart = cursor + 8
+            if payloadStart + chunkSize > bytes.count && chunkID != "data" {
+                break
+            }
+            if chunkID == "fmt " && chunkSize >= 16 {
+                audioFormat = readU16(payloadStart)
+                channels = max(1, Int(readU16(payloadStart + 2)))
+                sampleRate = max(1, Int(readU32(payloadStart + 4)))
+                bitsPerSample = Int(readU16(payloadStart + 14))
+            } else if chunkID == "data" {
+                dataOffset = payloadStart
+                dataSize = min(chunkSize, bytes.count - payloadStart)
+                break
+            }
+            cursor = payloadStart + chunkSize + (chunkSize % 2)
+        }
+
+        guard audioFormat == 1, bitsPerSample == 16, dataOffset > 0, dataSize >= 2 * channels else {
+            return nil
+        }
+
+        let frameCount = dataSize / (2 * channels)
+        var samples = [Float](repeating: 0, count: frameCount)
+        for i in 0..<frameCount {
+            var acc: Float = 0
+            for ch in 0..<channels {
+                let off = dataOffset + (i * channels + ch) * 2
+                let raw = Int16(bitPattern: readU16(off))
+                acc += Float(raw) / 32768.0
+            }
+            samples[i] = acc / Float(channels)
+        }
+        return (samples: samples, sampleRate: sampleRate)
     }
 
     // MARK: - Buffer Processing

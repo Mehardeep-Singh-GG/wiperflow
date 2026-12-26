@@ -317,6 +317,7 @@ public struct SettingsView: View {
                 hotkeysSection
                 audioAppearanceSection
                 permissionsDiagnosticsSection
+                updatesSection
                 migrationSection
             }
             .padding(.horizontal, 26)
@@ -828,7 +829,71 @@ public struct SettingsView: View {
         .background(RoundedRectangle(cornerRadius: 8).fill(theme.elevated).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border)))
     }
 
-    // MARK: - 7. Migration & Coexistence
+    // MARK: - 7. Software Updates
+
+    private var updatesSection: some View {
+        settingsCard(title: "Software Updates", subtitle: "Automatic SHA-256 verified updates directly from GitHub Releases.") {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack(spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 8) {
+                            Text("WiperFlow v\(UpdateService.currentVersion)")
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundStyle(theme.textPrimary)
+                            if let update = state.availableUpdate {
+                                WFEngineBadge("\(update.tagName) Ready", theme: theme, tint: theme.accent)
+                            } else {
+                                WFEngineBadge("Latest", theme: theme, tint: theme.emerald)
+                            }
+                        }
+                        Text(state.updateStatusMessage ?? "Checks github.com/\(UpdateService.repoSlug) every 6 hours.")
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(theme.textMuted)
+                    }
+                    Spacer()
+
+                    if state.isInstallingUpdate {
+                        ProgressView(value: state.updateDownloadProgress)
+                            .frame(width: 110)
+                        Text("\(Int((state.updateDownloadProgress * 100).rounded()))%")
+                            .font(WFTheme.mono(size: 10.5))
+                            .foregroundStyle(theme.accent)
+                            .frame(width: 34, alignment: .trailing)
+                    } else if let update = state.availableUpdate {
+                        Button("Install \(update.tagName) & Relaunch") {
+                            Task { await state.onInstallUpdate?() }
+                        }
+                        .buttonStyle(WFAmberButtonStyle(theme: theme, compact: true))
+                    } else {
+                        Button {
+                            Task { await state.onCheckForUpdates?(true) }
+                        } label: {
+                            HStack(spacing: 5) {
+                                if state.isCheckingForUpdates { ProgressView().controlSize(.mini) }
+                                Text("Check for Updates")
+                            }
+                        }
+                        .buttonStyle(WFGhostButtonStyle(theme: theme, compact: true))
+                        .disabled(state.isCheckingForUpdates)
+                    }
+                }
+
+                if let update = state.availableUpdate, !update.releaseNotes.isEmpty {
+                    Text(update.releaseNotes)
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(theme.textSecondary)
+                        .lineLimit(5)
+                        .padding(10)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 8).fill(theme.recessed).overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border)))
+                }
+
+                toggleRow("Automatically Check for Updates", detail: "Quietly checks GitHub Releases every 6 hours in the background.", isOn: $state.settings.autoCheckUpdates)
+            }
+        }
+    }
+
+    // MARK: - 8. Migration & Coexistence
 
     private var migrationSection: some View {
         settingsCard(title: "Migration & Coexistence", subtitle: "Keep using Wispr Flow side-by-side or migrate all your personal data locally.") {

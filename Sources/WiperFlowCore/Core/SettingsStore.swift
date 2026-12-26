@@ -125,6 +125,12 @@ public final class SettingsStore {
     public var whisperServerPort: Int {
         didSet { defaults.set(whisperServerPort, forKey: "wf.whisperServerPort") }
     }
+    public var autoCheckUpdates: Bool {
+        didSet { defaults.set(autoCheckUpdates, forKey: "wf.autoCheckUpdates") }
+    }
+    public var lastUpdateCheckAt: Double {
+        didSet { defaults.set(lastUpdateCheckAt, forKey: "wf.lastUpdateCheckAt") }
+    }
 
     public init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -170,8 +176,10 @@ public final class SettingsStore {
         self.importedFromWispr = defaults.bool(forKey: "wf.importedFromWispr")
         let port = defaults.integer(forKey: "wf.whisperServerPort")
         self.whisperServerPort = port > 0 ? port : 18421
+        self.autoCheckUpdates = defaults.object(forKey: "wf.autoCheckUpdates") as? Bool ?? true
+        self.lastUpdateCheckAt = defaults.double(forKey: "wf.lastUpdateCheckAt")
 
-        // One-time migration to Hinglish + EN (Apex Q5_0, Roman script, ~1.1s) default
+        // One-time migration to Hinglish + EN (Apex Q5_0, Roman script, ~500ms) default
         if !defaults.bool(forKey: "wf.speedDefaultV4") {
             defaults.set(true, forKey: "wf.speedDefaultV4")
             defaults.set(true, forKey: "wf.speedDefaultV3")

@@ -253,7 +253,30 @@ public struct MainWindowView: View {
                 .background(Capsule().fill(theme.elevated))
             }
 
-            // Quiet 1-click Mode toggle pill (Hinglish + EN Apex ~1.1s vs Fast EN Small Q5 ~330ms)
+            // Optional update pill when a newer GitHub Release is available
+            if let update = state.availableUpdate {
+                Button {
+                    state.selectedTab = .settings
+                } label: {
+                    HStack(spacing: 5) {
+                        Image(systemName: "arrow.up.circle.fill")
+                            .font(.system(size: 11))
+                        Text("↑ \(update.tagName)")
+                            .font(.system(size: 11.5, weight: .semibold))
+                    }
+                    .foregroundStyle(theme.accentText)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .fill(theme.accent)
+                    )
+                }
+                .buttonStyle(.plain)
+                .help("Update \(update.tagName) is available — click to install in Settings")
+            }
+
+            // Quiet 1-click Mode toggle pill (Hinglish + EN Apex ~500ms vs Fast EN Small Q5 ~170ms)
             Button {
                 state.onToggleSpeedMode?()
             } label: {
@@ -273,7 +296,7 @@ public struct MainWindowView: View {
                 )
             }
             .buttonStyle(.plain)
-            .help("Click to toggle Hinglish + EN (Apex Q5, ~1.1s Roman script) vs Fast EN (Small Q5, ~330ms)")
+            .help("Click to toggle Hinglish + EN (Apex Q5, ~500ms Roman script) vs Fast EN (Small Q5, ~170ms)")
 
             // Quick Dictate Button (minimal icon when idle, coral timer pill when recording)
             Button {

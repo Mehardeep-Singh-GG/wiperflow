@@ -686,34 +686,34 @@ import SQLite3
 // MARK: - 17. Pause-Chunked Streaming Split Offset Test
 
 @Test func quietSplitOffsetFindsPauseAndRespectsHardCap() {
-    // 1. Short clip (< 10s / 160,000 samples) -> nil (zero overhead on short dictations)
-    let shortClip = [Float](repeating: 0.08, count: 120_000)
+    // 1. Short clip (< 6.5s / 104,000 samples) -> nil (zero overhead on short dictations)
+    let shortClip = [Float](repeating: 0.08, count: 96_000)
     #expect(AudioCaptureEngine.findQuietSplitOffset(in: shortClip) == nil)
 
-    // 2. 12s clip with a quiet pause between 10.5s and 11.2s -> splits cleanly inside pause
-    var pausedClip = (0..<192_000).map { i -> Float in
+    // 2. 9s clip with a quiet pause between 7.5s and 8.2s -> splits cleanly inside pause
+    var pausedClip = (0..<144_000).map { i -> Float in
         0.10 * sin(Float(i) * 2.0 * .pi * 220.0 / 16_000.0)
     }
-    for i in 168_000..<179_200 {
+    for i in 120_000..<131_200 {
         pausedClip[i] = 0.001
     }
     let split = AudioCaptureEngine.findQuietSplitOffset(in: pausedClip)
     #expect(split != nil)
     if let split {
-        #expect(split >= 166_000 && split <= 181_000)
+        #expect(split >= 118_000 && split <= 133_000)
     }
 
-    // 3. 21s non-stop loud speech with one slight dip -> still splits cleanly at hard cap
-    var nonstop = (0..<336_000).map { i -> Float in
+    // 3. 11.5s non-stop loud speech with one slight dip -> still splits cleanly at hard cap (10.5s)
+    var nonstop = (0..<184_000).map { i -> Float in
         0.14 * sin(Float(i) * 2.0 * .pi * 240.0 / 16_000.0)
     }
-    for i in 304_000..<310_000 {
+    for i in 156_000..<162_000 {
         nonstop[i] = 0.04
     }
     let hardSplit = AudioCaptureEngine.findQuietSplitOffset(in: nonstop)
     #expect(hardSplit != nil)
     if let hardSplit {
-        #expect(hardSplit >= 288_000 && hardSplit <= 336_000)
+        #expect(hardSplit >= 144_000 && hardSplit <= 184_000)
     }
 }
 
@@ -801,4 +801,109 @@ import SQLite3
     )
     #expect(out.cleanedText.localizedCaseInsensitiveContains("formal email"))
     #expect(out.cleanedText.localizedCaseInsensitiveContains("bana de"))
+}
+
+// MARK: - 21. Voice Activity Gate Test
+
+@Test func voiceActivityGateRejectsSilenceAndAcceptsSpeech() {
+    let silence = [Float](repeating: 0, count: 16_000)
+    #expect(AudioCaptureEngine.hasVoiceActivity(in: silence) == false)
+
+    let roomHiss = (0..<16_000).map { i -> Float in
+        0.002 * sin(Float(i) * 0.7)
+    }
+    #expect(AudioCaptureEngine.hasVoiceActivity(in: roomHiss) == false)
+
+    let speech = (0..<16_000).map { i -> Float in
+        0.08 * sin(Float(i) * 2.0 * .pi * 220.0 / 16_000.0)
+    }
+    #expect(AudioCaptureEngine.hasVoiceActivity(in: speech) == true)
+
+    // Brief 120ms burst inside 1.5s quiet clip (> 2% active frames) should pass
+    var shortBurst = [Float](repeating: 0, count: 24_000)
+    for i in 4_000..<6_000 {
+        shortBurst[i] = 0.06 * sin(Float(i) * 2.0 * .pi * 250.0 / 16_000.0)
+    }
+    #expect(AudioCaptureEngine.hasVoiceActivity(in: shortBurst) == true)
+}
+
+// MARK: - 22. Whisper Auto-Chunking Long Audio Test (> 11.2s without truncation)
+
+@Test func whisperServerAutoChunksLongAudioWithoutTruncation() async throws {
+    guard let modelPath = WhisperServerManager.resolveDefaultModelPath() else {
+        Issue.record("No GGML model found on disk")
+        return
+    }
+
+    let tmpDir = URL(fileURLWithPath: NSTemporaryDirectory())
+    let aiffURL = tmpDir.appendingPathComponent("wf_long_\(UUID().uuidString).aiff")
+    let wavURL = tmpDir.appendingPathComponent("wf_long_\(UUID().uuidString).wav")
+    defer {
+        try? FileManager.default.removeItem(at: aiffURL)
+        try? FileManager.default.removeItem(at: wavURL)
+    }
+
+    // Generate a ~20-24s spoken recording with an anchor word near the end to prove zero truncation.
+    let longText = "Alpha testing WiperFlow local Metal transcription across long multi sentence dictation recordings. We want fast latency and high accuracy without cutting off the middle of a paragraph or losing context. Wait one moment while we continue speaking clearly into the microphone so the audio exceeds eleven seconds by a wide margin. Finally, remember the closing verification keyword lighthouse."
+    let say = Process()
+    say.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+    say.arguments = ["-r", "165", "-o", aiffURL.path, longText]
+    try say.run()
+    say.waitUntilExit()
+    #expect(say.terminationStatus == 0)
+
+    let ffmpegPath = ["/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg"].first(where: { FileManager.default.isExecutableFile(atPath: $0) }) ?? "/opt/homebrew/bin/ffmpeg"
+    let ffmpeg = Process()
+    ffmpeg.executableURL = URL(fileURLWithPath: ffmpegPath)
+    ffmpeg.arguments = ["-y", "-i", aiffURL.path, "-ar", "16000", "-ac", "1", "-c:a", "pcm_s16le", wavURL.path]
+    ffmpeg.standardOutput = Pipe()
+    ffmpeg.standardError = Pipe()
+    try ffmpeg.run()
+    ffmpeg.waitUntilExit()
+    #expect(ffmpeg.terminationStatus == 0)
+
+    let decoded = AudioCaptureEngine.readWAVSamples(from: wavURL)
+    #expect(decoded != nil)
+    let durSec = Double(decoded?.samples.count ?? 0) / Double(decoded?.sampleRate ?? 16_000)
+    #expect(durSec > 12.0)
+
+    let server = WhisperServerManager(port: 18496)
+    defer { server.shutdown() }
+    try await server.ensureRunning(modelPath: modelPath, port: 18496)
+
+    let res = try await server.transcribe(
+        wavURL: wavURL,
+        language: "en",
+        translateToEnglish: false,
+        initialPrompt: "WiperFlow, lighthouse, latency, accuracy"
+    )
+    print("[BENCH] long-clip (\(String(format: "%.1f", durSec))s) auto-chunked in \(Int(res.latencyMs))ms -> \(res.text)")
+    #expect(res.text.localizedCaseInsensitiveContains("alpha"))
+    #expect(res.text.localizedCaseInsensitiveContains("lighthouse"))
+}
+
+// MARK: - 23. UpdateService SemVer Comparison Test
+
+@Test func updateServiceSemVerComparison() {
+    #expect(UpdateService.isVersion("v1.1.0", newerThan: "1.0.0") == true)
+    #expect(UpdateService.isVersion("1.2", newerThan: "1.1.9") == true)
+    #expect(UpdateService.isVersion("v1.10.0", newerThan: "v1.9.9") == true)
+    #expect(UpdateService.isVersion("v1.1.0", newerThan: "1.1.0") == false)
+    #expect(UpdateService.isVersion("1.0.9", newerThan: "1.1.0") == false)
+    #expect(UpdateService.isVersion("v2.0.0-beta.1", newerThan: "1.9.0") == true)
+}
+
+// MARK: - 24. UpdateService SHA-256 Checksum Parsing Test
+
+@Test func updateServiceChecksumParsing() {
+    let sample = """
+    # WiperFlow v1.1.0 checksums
+    0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  WiperFlow-v1.1.0-arm64.dmg
+    fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *WiperFlow-Setup-v1.1.0-x64.exe
+    invalidhash  WiperFlow-bad.dmg
+    """
+    #expect(UpdateService.parseChecksum(for: "WiperFlow-v1.1.0-arm64.dmg", from: sample) == "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    #expect(UpdateService.parseChecksum(for: "WiperFlow-Setup-v1.1.0-x64.exe", from: sample) == "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210")
+    #expect(UpdateService.parseChecksum(for: "WiperFlow-bad.dmg", from: sample) == nil)
+    #expect(UpdateService.parseChecksum(for: "missing.dmg", from: sample) == nil)
 }
