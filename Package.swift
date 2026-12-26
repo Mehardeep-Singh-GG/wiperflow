@@ -27,8 +27,7 @@ let package = Package(
                 .linkedFramework("EventKit"),
                 .linkedFramework("ScreenCaptureKit"),
                 .linkedFramework("Carbon"),
-                .linkedFramework("IOKit"),
-                .linkedFramework("FoundationModels", .when(platforms: [.macOS]))
+                .linkedFramework("IOKit")
             ]
         ),
         .executableTarget(

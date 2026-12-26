@@ -46,6 +46,7 @@ impl WhisperServerManager {
         }
     }
 
+    #[allow(dead_code)]
     pub fn models_dir(&self) -> &Path {
         &self.models_dir
     }
@@ -62,6 +63,14 @@ impl WhisperServerManager {
         let local_bin = self.whisper_dir.join("whisper-server.exe");
         if local_bin.exists() {
             return Some(local_bin);
+        }
+        if let Some(exe_bin) = std::env::current_exe()
+            .ok()
+            .and_then(|e| e.parent().map(|p| p.join("whisper").join("whisper-server.exe")))
+        {
+            if exe_bin.exists() {
+                return Some(exe_bin);
+            }
         }
         let dev_bin = PathBuf::from("whisper-server.exe");
         if dev_bin.exists() {

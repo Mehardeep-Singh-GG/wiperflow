@@ -119,9 +119,8 @@ pub fn process_text(
     // 2. Conversational fillers (including comma-less Hinglish "like you know")
     if strip_fillers {
         for pat in [
-            r"(?i)\blike,\s*you\s+know\s*,?\s*",
-            r"(?i)(?:^|\s)like\s+you\s+know(?:\s*,)?(?=\s|$)",
-            r"(?i),\s*you\s+know\s*,\s*",
+            r"(?i)\blike,?\s+you\s+know\b,?\s*",
+            r"(?i),\s*you\s+know\s*,?\s*",
             r"(?i)\b(?:um+|uh+|erm+|hmm+|ah+)\b,?\s*",
         ] {
             if let Ok(re) = Regex::new(pat) {

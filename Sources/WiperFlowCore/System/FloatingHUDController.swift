@@ -67,9 +67,11 @@ public final class FloatingHUDController {
         previewSnap.phase = .recording
         previewSnap.mode = .dictate
         previewSnap.partialTranscript = ""
-        previewSnap.audioLevels = (0..<24).map { idx in
-            let x = Double(idx) / 23.0
-            return Float(0.24 + 0.72 * sin(x * .pi) * (0.58 + 0.42 * abs(sin(x * 9.5))))
+        previewSnap.audioLevels = (0..<24).map { idx -> Float in
+            let x: Double = Double(idx) / 23.0
+            let arch: Double = sin(x * Double.pi)
+            let ripple: Double = 0.58 + 0.42 * abs(sin(x * 9.5))
+            return Float(0.24 + 0.72 * arch * ripple)
         }
         previewSnap.elapsedSeconds = 4
         previewSnap.isLockedHandsFree = false
