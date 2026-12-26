@@ -29,6 +29,7 @@ public enum AppleSpeechError: LocalizedError, Sendable {
 
 // MARK: - AppleSpeechEngine (macOS 26+)
 
+#if canImport(FoundationModels)
 @available(macOS 26.0, *)
 public final class AppleSpeechEngine: @unchecked Sendable {
     private let lock = NSLock()
@@ -353,6 +354,7 @@ public final class AppleSpeechEngine: @unchecked Sendable {
         return "\(a) \(b)"
     }
 }
+#endif
 
 // MARK: - AppleSpeechBridge (macOS 15+ Safe Wrapper)
 
@@ -363,36 +365,46 @@ public final class AppleSpeechBridge: @unchecked Sendable {
     private var storage: AnyObject?
 
     public static var isSupported: Bool {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             return AppleSpeechEngine.isAvailable
         }
+        #endif
         return false
     }
 
     public var isSessionActive: Bool {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             return (engineOrNil() as? AppleSpeechEngine)?.isActive ?? false
         }
+        #endif
         return false
     }
 
     public init() {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             self.storage = AppleSpeechEngine()
         }
+        #endif
     }
 
     public func supportedLocaleIdentifiers() async -> [String] {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             return await AppleSpeechEngine.supportedLocaleIdentifiers()
         }
+        #endif
         return []
     }
 
     public func installedLocaleIdentifiers() async -> [String] {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             return await AppleSpeechEngine.installedLocaleIdentifiers()
         }
+        #endif
         return []
     }
 
@@ -400,35 +412,43 @@ public final class AppleSpeechBridge: @unchecked Sendable {
         localeID: String,
         onPartial: @escaping (String, Bool) -> Void
     ) async throws {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             guard let engine = engineOrNil() as? AppleSpeechEngine else {
                 throw AppleSpeechError.unavailable
             }
             try await engine.startLiveSession(localeID: localeID, onPartial: onPartial)
-        } else {
-            throw AppleSpeechError.unsupportedOS
+            return
         }
+        #endif
+        throw AppleSpeechError.unsupportedOS
     }
 
     public func appendBuffer(_ buffer: AVAudioPCMBuffer) {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             (engineOrNil() as? AppleSpeechEngine)?.appendBuffer(buffer)
         }
+        #endif
     }
 
     public func finishLiveSession() async -> String {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             guard let engine = engineOrNil() as? AppleSpeechEngine else { return "" }
             return await engine.finishLiveSession()
         }
+        #endif
         return ""
     }
 
     public func cancelLiveSession() async {
+        #if canImport(FoundationModels)
         if #available(macOS 26.0, *) {
             guard let engine = engineOrNil() as? AppleSpeechEngine else { return }
             await engine.cancelLiveSession()
         }
+        #endif
     }
 
     private func engineOrNil() -> AnyObject? {
