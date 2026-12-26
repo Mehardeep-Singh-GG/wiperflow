@@ -600,7 +600,7 @@ public final class PostProcessingPipeline: Sendable {
         ]
 
         if style.preserveCodeSwitching {
-            lines.append("- STRICTLY preserve English/Hindi/Punjabi/Hinglish code-switching and script choices as spoken. Do NOT translate Hindi/Punjabi/Hinglish into pure English.")
+            lines.append("- STRICTLY preserve Romanized Hinglish (Latin script, e.g. 'Haan bhai, ye wali file bhej do') and English/Hindi/Punjabi code-switching exactly as spoken. Add crisp punctuation and paragraph breaks on long dictations, but NEVER translate Hinglish into pure English or convert it into Devanagari script.")
         }
 
         if style.allowEmojis {
@@ -640,6 +640,7 @@ public final class PostProcessingPipeline: Sendable {
     ) -> String {
         var lines: [String] = [
             "You are a text transformation engine. Apply the user's spoken INSTRUCTION directly to the SELECTED TEXT.",
+            "Understand instructions spoken in English, Romanized Hinglish, Hindi, or Punjabi (e.g. 'isko short formal email bana de', '3 bullet points mein convert kar de', 'tone casual kar de').",
             "Return ONLY the transformed text with zero commentary, zero markdown fences, and zero preamble.",
             "Preserve facts, names, numbers, and code identifiers unless the instruction explicitly changes them.",
             "Formality: \(style.formality.rawValue)."

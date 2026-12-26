@@ -11,6 +11,7 @@ public struct StyleView: View {
     @State private var newKeywords = ""
     @State private var newBundles = ""
     @State private var newFormality: FormalityLevel = .balanced
+    @State private var newPreferredMode: PreferredSpeedMode = .inherit
     @State private var newInstructions = ""
 
     public init(state: CoordinatorState) {
@@ -87,6 +88,14 @@ public struct StyleView: View {
                 }
                 .labelsHidden()
                 .frame(width: 140)
+
+                Picker("Mode", selection: $newPreferredMode) {
+                    ForEach(PreferredSpeedMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 165)
             }
 
             HStack(spacing: 10) {
@@ -133,13 +142,15 @@ public struct StyleView: View {
                         matchBundleIDs: bundles,
                         matchAppKeywords: keywords,
                         formality: newFormality,
-                        customInstructions: newInstructions.trimmingCharacters(in: .whitespacesAndNewlines)
+                        customInstructions: newInstructions.trimmingCharacters(in: .whitespacesAndNewlines),
+                        preferredMode: newPreferredMode
                     )
                     state.onSaveStyleProfile?(profile)
                     state.showToast("Created style profile \"\(profile.name)\"")
                     newName = ""
                     newKeywords = ""
                     newBundles = ""
+                    newPreferredMode = .inherit
                     newInstructions = ""
                     showCreateProfile = false
                 }
@@ -188,6 +199,17 @@ private struct StyleProfileCard: View {
                 }
 
                 Spacer()
+
+                Picker("Mode", selection: Binding(
+                    get: { draft.preferredMode },
+                    set: { draft.preferredMode = $0; isDirty = true }
+                )) {
+                    ForEach(PreferredSpeedMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
+                }
+                .labelsHidden()
+                .frame(width: 150)
 
                 Picker("Formality", selection: Binding(
                     get: { draft.formality },

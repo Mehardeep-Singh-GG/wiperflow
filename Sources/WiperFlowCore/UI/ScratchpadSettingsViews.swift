@@ -655,14 +655,24 @@ public struct SettingsView: View {
         settingsCard(title: "Audio, HUD & Appearance", subtitle: "Fine-tune microphone capture, floating dictation HUD, and interface theme.") {
             VStack(alignment: .leading, spacing: 12) {
                 settingsRow("Microphone Input") {
-                    Picker("", selection: $state.settings.preferredMicUID) {
-                        Text("System Default").tag("")
-                        ForEach(state.availableMicrophones, id: \.uid) { mic in
-                            Text(mic.name).tag(mic.uid)
+                    HStack(spacing: 10) {
+                        if state.isTestingMic {
+                            WFLiveMiniMeter(levels: state.liveAudioLevels, color: theme.emerald, trackColor: theme.recessed, barCount: 12, height: 18)
+                                .frame(width: 64)
                         }
+                        Picker("", selection: $state.settings.preferredMicUID) {
+                            Text("System Default").tag("")
+                            ForEach(state.availableMicrophones, id: \.uid) { mic in
+                                Text(mic.name).tag(mic.uid)
+                            }
+                        }
+                        .labelsHidden()
+                        .frame(width: 210)
+                        Button(state.isTestingMic ? "Stop" : "Test Mic") {
+                            state.onToggleMicTest?()
+                        }
+                        .buttonStyle(WFGhostButtonStyle(theme: theme, compact: true))
                     }
-                    .labelsHidden()
-                    .frame(width: 240)
                 }
 
                 settingsRow("Floating HUD Position") {
@@ -696,6 +706,10 @@ public struct SettingsView: View {
                 Rectangle().fill(theme.border).frame(height: 1)
 
                 toggleRow("Media Ducking", detail: "Quietly duck music/video volume while speaking.", isOn: $state.settings.mediaDuckingEnabled)
+                toggleRow("Launch WiperFlow at Login", detail: "Automatically open WiperFlow when you log into macOS.", isOn: Binding(
+                    get: { state.launchAtLoginEnabled },
+                    set: { state.onSetLaunchAtLogin?($0) }
+                ))
                 toggleRow("Sound Cues", detail: "Play subtle start, stop, and completion audio feedback.", isOn: $state.settings.soundCuesEnabled)
                 toggleRow("Restore Clipboard After Paste", detail: "Keep your previous clipboard contents untouched.", isOn: $state.settings.restoreClipboardEnabled)
                 HStack(alignment: .center, spacing: 10) {

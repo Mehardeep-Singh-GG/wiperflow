@@ -96,7 +96,9 @@ public final class WhisperServerManager: @unchecked Sendable {
     // MARK: - Binary & Model Discovery
 
     public static func resolvedBinaryPath() -> String? {
-        let candidates = [binaryPath, "/usr/local/bin/whisper-server"]
+        let bundled = Bundle.main.bundleURL
+            .appendingPathComponent("Contents/Helpers/whisper/whisper-server").path
+        let candidates = [bundled, binaryPath, "/usr/local/bin/whisper-server"]
         return candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0) })
     }
 
@@ -116,6 +118,13 @@ public final class WhisperServerManager: @unchecked Sendable {
                     return dir.appendingPathComponent(match).path
                 }
             }
+        }
+        let bundledResources = Bundle.main.bundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
+        let bundledPreferred = bundledResources.appendingPathComponent("ggml-silero-v5.1.2.bin").path
+        if fm.fileExists(atPath: bundledPreferred) { return bundledPreferred }
+        if let files = try? fm.contentsOfDirectory(atPath: bundledResources.path),
+           let match = files.first(where: { $0.lowercased().contains("silero") && $0.hasSuffix(".bin") }) {
+            return bundledResources.appendingPathComponent(match).path
         }
         return nil
     }
@@ -454,6 +463,7 @@ public final class WhisperServerManager: @unchecked Sendable {
             "--inference-path", "/inference",
             "-fa",
             "-sns",
+            "-nf",
             "-bo", "1",
             "-bs", "1",
             "-nt",
@@ -467,6 +477,11 @@ public final class WhisperServerManager: @unchecked Sendable {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: binary)
         proc.arguments = args
+        if binary.contains(".app/Contents/Helpers/whisper/") {
+            var env = ProcessInfo.processInfo.environment
+            env["GGML_BACKEND_DIR"] = URL(fileURLWithPath: binary).deletingLastPathComponent().path
+            proc.environment = env
+        }
         proc.standardOutput = FileHandle.nullDevice
 
         let errPipe = Pipe()

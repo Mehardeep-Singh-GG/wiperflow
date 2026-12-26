@@ -439,6 +439,22 @@ public struct SnippetEntry: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+public enum PreferredSpeedMode: String, CaseIterable, Identifiable, Codable, Sendable {
+    case inherit = "inherit"
+    case hinglish = "hinglish"
+    case fastEN = "fast_en"
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .inherit: return "Follow Top Bar"
+        case .hinglish: return "🇮🇳 Hinglish + EN"
+        case .fastEN: return "⚡ Fast EN"
+        }
+    }
+}
+
 public struct StyleProfile: Identifiable, Codable, Equatable, Sendable {
     public var id: UUID
     public var name: String
@@ -450,6 +466,7 @@ public struct StyleProfile: Identifiable, Codable, Equatable, Sendable {
     public var removeFillers: Bool
     public var autoPunctuate: Bool
     public var customInstructions: String
+    public var preferredMode: PreferredSpeedMode
     public var isDefault: Bool
     public var isEnabled: Bool
 
@@ -464,6 +481,7 @@ public struct StyleProfile: Identifiable, Codable, Equatable, Sendable {
         removeFillers: Bool = true,
         autoPunctuate: Bool = true,
         customInstructions: String = "",
+        preferredMode: PreferredSpeedMode = .inherit,
         isDefault: Bool = false,
         isEnabled: Bool = true
     ) {
@@ -477,6 +495,7 @@ public struct StyleProfile: Identifiable, Codable, Equatable, Sendable {
         self.removeFillers = removeFillers
         self.autoPunctuate = autoPunctuate
         self.customInstructions = customInstructions
+        self.preferredMode = preferredMode
         self.isDefault = isDefault
         self.isEnabled = isEnabled
     }

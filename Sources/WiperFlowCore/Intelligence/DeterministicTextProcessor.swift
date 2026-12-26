@@ -165,6 +165,52 @@ public enum DeterministicTextProcessor {
 
     // MARK: - Whisper Initial Prompt
 
+    private static let contextStopWords: Set<String> = [
+        "untitled", "chrome", "safari", "firefox", "brave", "window", "document", "new", "tab",
+        "the", "this", "that", "with", "from", "for", "and", "but", "not", "you", "your",
+        "have", "has", "had", "was", "were", "are", "can", "will", "just", "like", "what",
+        "when", "where", "how", "why", "who", "all", "one", "two", "home", "settings", "file",
+        "edit", "view", "help", "inbox", "messages", "notes", "search", "open", "close", "save"
+    ]
+
+    /// Extracts high-signal proper nouns and code/file identifiers from the active window title,
+    /// selected text, and trailing surrounding text so Whisper gets project-specific words right.
+    public static func extractContextTerms(from context: AppContextSnapshot, maxTerms: Int = 6) -> [String] {
+        guard maxTerms > 0 else { return [] }
+        let surroundingTail = context.surroundingText.count > 600
+            ? String(context.surroundingText.suffix(600))
+            : context.surroundingText
+        let sources = [context.windowTitle, context.selectedText, surroundingTail]
+
+        var seen = Set<String>()
+        var results: [String] = []
+
+        let trimSet = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "_-.")).inverted
+        for source in sources where !source.isEmpty {
+            let rawTokens = source.split { $0.isWhitespace || $0.isNewline || "/\\()[]{},:;\"'`<>|!?@#$%^&*+=~".contains($0) }
+            for raw in rawTokens {
+                let cleaned = raw.trimmingCharacters(in: trimSet)
+                guard cleaned.count >= 3, cleaned.count <= 32 else { continue }
+                let lower = cleaned.lowercased()
+                guard !contextStopWords.contains(lower), !seen.contains(lower) else { continue }
+                guard cleaned.contains(where: { $0.isLetter }) else { continue }
+
+                let isCamelOrPascal = cleaned.dropFirst().contains(where: { $0.isUppercase && $0.isASCII })
+                let isCodeOrFile = cleaned.contains("_") || cleaned.contains("-") || (cleaned.contains(".") && !cleaned.hasSuffix(".") && !cleaned.hasPrefix("."))
+                let isCapitalizedDomain = cleaned.first?.isUppercase == true && cleaned.first?.isASCII == true && cleaned.count >= 4
+
+                if isCamelOrPascal || isCodeOrFile || isCapitalizedDomain {
+                    seen.insert(lower)
+                    results.append(cleaned)
+                    if results.count >= maxTerms {
+                        return results
+                    }
+                }
+            }
+        }
+        return results
+    }
+
     public static func buildWhisperPrompt(
         from dictionary: [DictionaryEntry],
         context: AppContextSnapshot,
@@ -202,6 +248,11 @@ public enum DeterministicTextProcessor {
 
         for entry in sorted {
             appendTerm(entry.replacement)
+        }
+
+        // Feed active-screen identifiers & proper nouns after starred/dictionary terms.
+        for ctxTerm in extractContextTerms(from: context, maxTerms: 6) {
+            appendTerm(ctxTerm)
         }
 
         // Default brand & technical vocabulary so proper nouns stay crisp on Indian English / Hinglish.
@@ -451,10 +502,12 @@ public enum DeterministicTextProcessor {
             count += result.count
         }
 
-        // Spoken conversational filler phrases (e.g. "like, you know,", ", you know,", "you know, ", "so, yeah,")
+        // Spoken conversational filler phrases (with or without commas, e.g. "like you know", ", you know,")
         let fillerPhrases: [String] = [
             #"(?i)\blike,\s*you\s+know\s*,\s*"#,
+            #"(?i)(?:^|(?<=\s))like\s+you\s+know(?:\s*,)?(?=\s|$)"#,
             #"(?i),\s*you\s+know\s*,\s*"#,
+            #"(?i),\s*you\s+know(?=[.!?\s]|$)"#,
             #"(?i)(?:^|(?<=[\s.!?]))you\s+know\s*,\s*"#,
             #"(?i)\bso,\s*yeah\s*,\s*"#
         ]

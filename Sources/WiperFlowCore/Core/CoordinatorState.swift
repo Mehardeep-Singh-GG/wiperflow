@@ -64,6 +64,9 @@ public final class CoordinatorState {
     public var isGeneratingVoiceProfile: Bool = false
     public var playingAudioDictationID: UUID? = nil
     public var retranscribingDictationID: UUID? = nil
+    public var launchAtLoginEnabled: Bool = false
+    public var isTestingMic: Bool = false
+    public var isDownloadingOnboardingModels: Bool = false
 
     // Sandbox / Transform Tester
     public var transformSandboxInput: String = ""
@@ -89,6 +92,9 @@ public final class CoordinatorState {
     public var onExportAudio: ((DictationRecord) -> Void)?
     public var onRetranscribeDictation: ((DictationRecord) async -> Void)?
     public var onOpenRecordingsFolder: (() -> Void)?
+    public var onSetLaunchAtLogin: ((Bool) -> Void)?
+    public var onToggleMicTest: (() -> Void)?
+    public var onDownloadRecommendedModels: (() async -> Void)?
     public var onSaveDictionaryEntry: ((DictionaryEntry) -> Void)?
     public var onDeleteDictionaryEntry: ((UUID) -> Void)?
     public var onSaveSnippet: ((SnippetEntry) -> Void)?

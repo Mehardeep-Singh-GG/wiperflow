@@ -682,3 +682,123 @@ import SQLite3
     let silenceMax = levels.max() ?? 0
     #expect(silenceMax < 0.15)
 }
+
+// MARK: - 17. Pause-Chunked Streaming Split Offset Test
+
+@Test func quietSplitOffsetFindsPauseAndRespectsHardCap() {
+    // 1. Short clip (< 10s / 160,000 samples) -> nil (zero overhead on short dictations)
+    let shortClip = [Float](repeating: 0.08, count: 120_000)
+    #expect(AudioCaptureEngine.findQuietSplitOffset(in: shortClip) == nil)
+
+    // 2. 12s clip with a quiet pause between 10.5s and 11.2s -> splits cleanly inside pause
+    var pausedClip = (0..<192_000).map { i -> Float in
+        0.10 * sin(Float(i) * 2.0 * .pi * 220.0 / 16_000.0)
+    }
+    for i in 168_000..<179_200 {
+        pausedClip[i] = 0.001
+    }
+    let split = AudioCaptureEngine.findQuietSplitOffset(in: pausedClip)
+    #expect(split != nil)
+    if let split {
+        #expect(split >= 166_000 && split <= 181_000)
+    }
+
+    // 3. 21s non-stop loud speech with one slight dip -> still splits cleanly at hard cap
+    var nonstop = (0..<336_000).map { i -> Float in
+        0.14 * sin(Float(i) * 2.0 * .pi * 240.0 / 16_000.0)
+    }
+    for i in 304_000..<310_000 {
+        nonstop[i] = 0.04
+    }
+    let hardSplit = AudioCaptureEngine.findQuietSplitOffset(in: nonstop)
+    #expect(hardSplit != nil)
+    if let hardSplit {
+        #expect(hardSplit >= 288_000 && hardSplit <= 336_000)
+    }
+}
+
+// MARK: - 18. Screen-Aware Vocabulary & Comma-Less Hinglish Filler Cleanup Test
+
+@Test func screenAwareVocabularyAndCommaLessHinglishFillers() {
+    let ctx = AppContextSnapshot(
+        appName: "Code",
+        bundleID: "com.example.code",
+        windowTitle: "AudioCaptureEngine.swift — Helium",
+        surroundingText: "Working on whisper-server and WiperFlow bundle_app.sh"
+    )
+    let terms = DeterministicTextProcessor.extractContextTerms(from: ctx, maxTerms: 6)
+    #expect(terms.contains("AudioCaptureEngine.swift"))
+    #expect(terms.contains("Helium"))
+    #expect(terms.contains("whisper-server"))
+    #expect(terms.contains("WiperFlow"))
+
+    let prompt = DeterministicTextProcessor.buildWhisperPrompt(from: [], context: ctx, language: .hinglish)
+    #expect(prompt.contains("Hinglish"))
+    #expect(prompt.count <= 195)
+
+    let dict = [
+        DictionaryEntry(phrase: "wispflow", replacement: "WiperFlow"),
+        DictionaryEntry(phrase: "wisp flow", replacement: "WiperFlow"),
+        DictionaryEntry(phrase: "wipe a flow", replacement: "WiperFlow")
+    ]
+    let sample = "Na bro like you know WispFlow is crazy, you know do you know where the file is?"
+    let out = DeterministicTextProcessor.process(
+        text: sample,
+        dictionary: dict,
+        snippets: [],
+        context: ctx,
+        stripFillers: true,
+        autoPunctuate: false
+    )
+    #expect(!out.text.lowercased().contains("like you know"))
+    #expect(out.text.contains("WiperFlow"))
+    #expect(out.text.lowercased().contains("do you know"))
+}
+
+// MARK: - 19. StyleProfile Preferred Mode SQLite Persistence Test
+
+@Test func styleProfilePreferredModePersistsInSQLite() {
+    let url = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("wf_mode_\(UUID().uuidString).sqlite")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let db = DatabaseManager(databaseURL: url)
+
+    let custom = StyleProfile(
+        name: "Chat Hinglish",
+        matchAppKeywords: ["whatsapp"],
+        formality: .casual,
+        preferredMode: .hinglish
+    )
+    let dev = StyleProfile(
+        name: "Terminal Fast",
+        matchAppKeywords: ["terminal"],
+        formality: .technical,
+        preferredMode: .fastEN
+    )
+    db.upsertStyleProfile(custom)
+    db.upsertStyleProfile(dev)
+
+    let fetched = db.fetchStyleProfiles()
+    #expect(fetched.first(where: { $0.name == "Chat Hinglish" })?.preferredMode == .hinglish)
+    #expect(fetched.first(where: { $0.name == "Terminal Fast" })?.preferredMode == .fastEN)
+    #expect(fetched.first(where: { $0.isDefault })?.preferredMode == .inherit)
+}
+
+// MARK: - 20. Hinglish Voice Edit & Rule Compatibility Test
+
+@Test func hinglishVoiceEditInstructionsAllowHinglishCommands() async {
+    let settings = SettingsStore(defaults: UserDefaults(suiteName: "com.wiperflow.test.\(UUID().uuidString)")!)
+    settings.llmProvider = .none
+    let ctx = AppContextSnapshot(appName: "Notes", bundleID: "com.apple.Notes", selectedText: "Hello team, meeting moved to 5pm.")
+    let styles = [StyleProfile(name: "Natural", isDefault: true)]
+    let out = await PostProcessingPipeline.shared.processDictation(
+        rawText: "isko short formal email bana de",
+        mode: .edit,
+        context: ctx,
+        dictionary: [],
+        snippets: [],
+        styleProfiles: styles,
+        settings: settings
+    )
+    #expect(out.cleanedText.localizedCaseInsensitiveContains("formal email"))
+    #expect(out.cleanedText.localizedCaseInsensitiveContains("bana de"))
+}

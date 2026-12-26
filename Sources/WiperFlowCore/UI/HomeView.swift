@@ -48,6 +48,9 @@ public struct HomeView: View {
                     }
 
                     atmosphericHeroBanner
+                    if state.installedModels.filter({ $0.isInstalled && !$0.isVAD }).isEmpty {
+                        firstRunModelSetupCard
+                    }
                     notetakerQuickCard
                     historySection
                 }
@@ -141,6 +144,57 @@ public struct HomeView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: 12, style: .continuous)
                         .strokeBorder(theme.borderStrong, lineWidth: 1)
+                )
+        )
+    }
+
+    // MARK: - First-Run Model Onboarding Card (shown only when zero local ASR models are installed)
+
+    private var firstRunModelSetupCard: some View {
+        let apexProgress = state.modelDownloadProgress["apex-hinglish-q5_0"]
+        return HStack(spacing: 14) {
+            Image(systemName: "arrow.down.circle.fill")
+                .font(.system(size: 22))
+                .foregroundStyle(theme.accent)
+
+            VStack(alignment: .leading, spacing: 3) {
+                Text("First-Run Setup: Download Local Speech Models")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .foregroundStyle(theme.textPrimary)
+                Text("Downloads Whisper Hinglish Apex (Q5_0) + Silero VAD (~548 MB) into Application Support for 100% offline dictation.")
+                    .font(.system(size: 11.5))
+                    .foregroundStyle(theme.textMuted)
+                if let apexProgress {
+                    ProgressView(value: apexProgress)
+                        .frame(maxWidth: 260)
+                        .padding(.top, 2)
+                }
+            }
+
+            Spacer(minLength: 8)
+
+            Button {
+                guard !state.isDownloadingOnboardingModels else { return }
+                Task { await state.onDownloadRecommendedModels?() }
+            } label: {
+                HStack(spacing: 6) {
+                    if state.isDownloadingOnboardingModels {
+                        ProgressView().controlSize(.mini)
+                    }
+                    Text(state.isDownloadingOnboardingModels ? "Downloading…" : "Download (~548 MB)")
+                }
+            }
+            .buttonStyle(WFAmberButtonStyle(theme: theme, compact: true))
+            .disabled(state.isDownloadingOnboardingModels)
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
+        .background(
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
+                .fill(theme.elevated)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(theme.accent.opacity(0.35), lineWidth: 1)
                 )
         )
     }

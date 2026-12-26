@@ -121,20 +121,24 @@ public final class ASRRouter: @unchecked Sendable {
         durationSec: Double,
         mode: DictationMode,
         settings: SettingsStore,
-        dictionaryPrompt: String? = nil
+        dictionaryPrompt: String? = nil,
+        modelPathOverride: String? = nil,
+        languageOverride: DictationLanguage? = nil
     ) async throws -> ASRResult {
         whisperServer.port = settings.whisperServerPort
         let translateToEnglish = (mode == .translate)
-        let modelPath = WhisperServerManager.resolveDefaultModelPath(preferred: settings.selectedWhisperModelPath)
+        let activeLanguage = languageOverride ?? settings.language
+        let preferredModel = (modelPathOverride?.isEmpty == false) ? modelPathOverride! : settings.selectedWhisperModelPath
+        let modelPath = WhisperServerManager.resolveDefaultModelPath(preferred: preferredModel)
         let modelFileLower = URL(fileURLWithPath: modelPath ?? "").lastPathComponent.lowercased()
         let isHinglishFineTune = modelFileLower.contains("apex-hinglish") || modelFileLower.contains("hinglish-swift")
         // Benchmark verified: Oriserve Hindi2Hinglish fine-tunes match -l hi accuracy at -l en
         // and run 2x faster than -l auto (1.1s vs 2.2s) with zero Devanagari drift.
         let whisperLang: String = {
-            if isHinglishFineTune && (mode == .dictate || mode == .scratchpad || settings.language == .hinglish) {
+            if isHinglishFineTune && (mode == .dictate || mode == .scratchpad || activeLanguage == .hinglish) {
                 return "en"
             }
-            return settings.language.whisperCode
+            return activeLanguage.whisperCode
         }()
 
         switch settings.asrProvider {

@@ -147,6 +147,22 @@ public final class DatabaseManager: @unchecked Sendable {
                 updated_at REAL NOT NULL
             );
             """)
+
+            // Idempotent column migration: add preferred_mode to existing style_profiles tables.
+            var hasPreferredMode = false
+            var infoStmt: OpaquePointer?
+            if sqlite3_prepare_v2(db, "PRAGMA table_info(style_profiles);", -1, &infoStmt, nil) == SQLITE_OK {
+                while sqlite3_step(infoStmt) == SQLITE_ROW {
+                    if columnText(infoStmt, 1) == "preferred_mode" {
+                        hasPreferredMode = true
+                        break
+                    }
+                }
+                sqlite3_finalize(infoStmt)
+            }
+            if !hasPreferredMode {
+                exec("ALTER TABLE style_profiles ADD COLUMN preferred_mode TEXT NOT NULL DEFAULT 'inherit';")
+            }
         }
     }
 
@@ -250,6 +266,9 @@ public final class DatabaseManager: @unchecked Sendable {
         if fetchDictionaryEntries().isEmpty {
             let seeds: [DictionaryEntry] = [
                 DictionaryEntry(phrase: "wiper flow", replacement: "WiperFlow", isStarred: true, source: "seed"),
+                DictionaryEntry(phrase: "wispflow", replacement: "WiperFlow", isStarred: true, source: "seed"),
+                DictionaryEntry(phrase: "wisp flow", replacement: "WiperFlow", isStarred: true, source: "seed"),
+                DictionaryEntry(phrase: "wipe a flow", replacement: "WiperFlow", isStarred: true, source: "seed"),
                 DictionaryEntry(phrase: "wispr flow", replacement: "Wispr Flow", isStarred: false, source: "seed"),
                 DictionaryEntry(phrase: "whisper flow", replacement: "Wispr Flow", isStarred: false, source: "seed"),
                 DictionaryEntry(phrase: "this puflo", replacement: "Wispr Flow", isStarred: false, source: "seed"),
@@ -264,7 +283,10 @@ public final class DatabaseManager: @unchecked Sendable {
             let fixes: [DictionaryEntry] = [
                 DictionaryEntry(phrase: "whisper flow", replacement: "Wispr Flow", isStarred: false, source: "seed"),
                 DictionaryEntry(phrase: "this puflo", replacement: "Wispr Flow", isStarred: false, source: "seed"),
-                DictionaryEntry(phrase: "function key", replacement: "fn key", isStarred: false, source: "seed")
+                DictionaryEntry(phrase: "function key", replacement: "fn key", isStarred: false, source: "seed"),
+                DictionaryEntry(phrase: "wispflow", replacement: "WiperFlow", isStarred: true, source: "seed"),
+                DictionaryEntry(phrase: "wisp flow", replacement: "WiperFlow", isStarred: true, source: "seed"),
+                DictionaryEntry(phrase: "wipe a flow", replacement: "WiperFlow", isStarred: true, source: "seed")
             ]
             queue.sync {
                 let sql = """
@@ -591,8 +613,8 @@ public final class DatabaseManager: @unchecked Sendable {
             INSERT INTO style_profiles (
                 id, name, match_bundle_ids, match_app_keywords, formality,
                 allow_emojis, preserve_code_switching, remove_fillers, auto_punctuate,
-                custom_instructions, is_default, is_enabled
-            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+                custom_instructions, is_default, is_enabled, preferred_mode
+            ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(name) DO UPDATE SET
                 match_bundle_ids = excluded.match_bundle_ids,
                 match_app_keywords = excluded.match_app_keywords,
@@ -603,7 +625,8 @@ public final class DatabaseManager: @unchecked Sendable {
                 auto_punctuate = excluded.auto_punctuate,
                 custom_instructions = excluded.custom_instructions,
                 is_default = excluded.is_default,
-                is_enabled = excluded.is_enabled;
+                is_enabled = excluded.is_enabled,
+                preferred_mode = excluded.preferred_mode;
             """
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return }
@@ -622,13 +645,14 @@ public final class DatabaseManager: @unchecked Sendable {
             bindText(stmt, 10, profile.customInstructions)
             sqlite3_bind_int(stmt, 11, profile.isDefault ? 1 : 0)
             sqlite3_bind_int(stmt, 12, profile.isEnabled ? 1 : 0)
+            bindText(stmt, 13, profile.preferredMode.rawValue)
             sqlite3_step(stmt)
         }
     }
 
     public func fetchStyleProfiles() -> [StyleProfile] {
         queue.sync {
-            let sql = "SELECT * FROM style_profiles ORDER BY is_default DESC, name ASC;"
+            let sql = "SELECT id, name, match_bundle_ids, match_app_keywords, formality, allow_emojis, preserve_code_switching, remove_fillers, auto_punctuate, custom_instructions, is_default, is_enabled, preferred_mode FROM style_profiles ORDER BY is_default DESC, name ASC;"
             var stmt: OpaquePointer?
             guard sqlite3_prepare_v2(db, sql, -1, &stmt, nil) == SQLITE_OK else { return [] }
             defer { sqlite3_finalize(stmt) }
@@ -647,6 +671,7 @@ public final class DatabaseManager: @unchecked Sendable {
                     removeFillers: sqlite3_column_int(stmt, 7) != 0,
                     autoPunctuate: sqlite3_column_int(stmt, 8) != 0,
                     customInstructions: columnText(stmt, 9),
+                    preferredMode: PreferredSpeedMode(rawValue: columnText(stmt, 12)) ?? .inherit,
                     isDefault: sqlite3_column_int(stmt, 10) != 0,
                     isEnabled: sqlite3_column_int(stmt, 11) != 0
                 ))

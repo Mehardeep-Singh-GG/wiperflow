@@ -1,6 +1,7 @@
 import Foundation
 import AppKit
 import AVFoundation
+import ServiceManagement
 import UniformTypeIdentifiers
 import EventKit
 import Speech
@@ -35,6 +36,14 @@ public final class AppCoordinator {
     private var lastRawSnapshot: String = ""
     private var audioPlayer: AVAudioPlayer?
     private var audioPlaybackMonitor: Task<Void, Never>?
+    private var micTestTimeoutTask: Task<Void, Never>?
+    // Background pause-chunked streaming state (makes 60-90s dictations paste in ~1s!)
+    private var streamChunkCursor: Int = 0
+    private var streamCommittedChunks: [String] = []
+    private var inFlightChunkTask: Task<Void, Never>?
+    private var streamChunkFailed: Bool = false
+    private var activeSessionModelPath: String? = nil
+    private var activeSessionLanguage: DictationLanguage? = nil
     private var lastPasteTime: CFAbsoluteTime?
     private var lastPasteBundleID: String?
     private var lastPasteWindowTitle: String?
@@ -134,6 +143,7 @@ public final class AppCoordinator {
         refreshData()
         refreshPermissions()
         refreshEngineMeta()
+        refreshLaunchAtLoginStatus()
 
         hotkeyManager.start(
             trigger: state.settings.hotkeyTrigger,
@@ -337,6 +347,15 @@ public final class AppCoordinator {
         }
         state.onOpenRecordingsFolder = { [weak self] in
             self?.openRecordingsFolder()
+        }
+        state.onSetLaunchAtLogin = { [weak self] enabled in
+            self?.setLaunchAtLogin(enabled)
+        }
+        state.onToggleMicTest = { [weak self] in
+            self?.toggleMicTest()
+        }
+        state.onDownloadRecommendedModels = { [weak self] in
+            await self?.downloadRecommendedModels()
         }
         state.onSaveDictionaryEntry = { [weak self] entry in
             guard let self else { return }
@@ -666,6 +685,9 @@ public final class AppCoordinator {
         guard state.phase == .idle || state.phase == .completed || state.phase == .error || state.phase == .cancelled else {
             return
         }
+        if state.isTestingMic {
+            stopMicTest()
+        }
 
         // Capture foreground app context BEFORE showing anything or recording
         activeContext = state.settings.contextAwareEnabled
@@ -674,6 +696,19 @@ public final class AppCoordinator {
         let matchedStyle = DeterministicTextProcessor.resolveStyleProfile(for: activeContext, profiles: state.styleProfiles)
         state.activeTargetAppName = activeContext.appName
         state.activeStyleName = matchedStyle.name
+
+        // Per-app auto-mode override (pre-warms the target model asynchronously while user speaks)
+        let resolvedOverride = Self.resolveModelOverride(for: matchedStyle.preferredMode)
+        activeSessionModelPath = resolvedOverride?.modelPath
+        activeSessionLanguage = resolvedOverride?.language
+        if let overrideModel = resolvedOverride?.modelPath,
+           state.settings.asrProvider == .localWhisper || state.settings.asrProvider == .hybrid {
+            let port = state.settings.whisperServerPort
+            Task.detached(priority: .userInitiated) { [weak self] in
+                guard let self else { return }
+                try? await self.asrRouter.whisperServer.ensureRunning(modelPath: overrideModel, port: port)
+            }
+        }
 
         state.currentMode = mode
         state.partialTranscript = ""
@@ -728,20 +763,87 @@ public final class AppCoordinator {
             menuBarController.updateStatus(phase: .recording, mode: mode)
             pushHUDUpdate()
 
+            // Reset background pause-chunked streaming state for this session.
+            inFlightChunkTask?.cancel()
+            inFlightChunkTask = nil
+            streamChunkCursor = 0
+            streamCommittedChunks = []
+            streamChunkFailed = false
+
             asrRouter.startLivePreview(settings: state.settings) { [weak self] partial in
                 Task { @MainActor in
                     guard let self, self.state.phase == .recording else { return }
-                    self.state.partialTranscript = partial
-                    self.pushHUDUpdate()
+                    if self.streamCommittedChunks.isEmpty {
+                        self.state.partialTranscript = partial
+                        self.pushHUDUpdate()
+                    }
                 }
             }
 
+            let sessionPrompt = DeterministicTextProcessor.buildWhisperPrompt(
+                from: state.dictionaryEntries,
+                context: activeContext,
+                language: activeSessionLanguage ?? state.settings.language
+            )
+            let canStreamChunks = (mode == .dictate || mode == .scratchpad)
+                && (state.settings.asrProvider == .localWhisper || state.settings.asrProvider == .hybrid)
+
             recordingTimerTask?.cancel()
             recordingTimerTask = Task { @MainActor [weak self] in
+                var ticks = 0
                 while !Task.isCancelled {
                     guard let self, self.state.phase == .recording else { break }
                     self.state.recordingElapsedSec = self.audioEngine.currentElapsedSeconds()
                     self.pushHUDUpdate()
+                    ticks += 1
+
+                    // Check every ~250ms for natural pauses on long dictations (>= 10s).
+                    if canStreamChunks && self.state.whisperServerHealthy && !self.streamChunkFailed && self.inFlightChunkTask == nil && ticks % 3 == 0 {
+                        let cursor = self.streamChunkCursor
+                        let snap = self.audioEngine.snapshotSamples(from: cursor)
+                        if let relSplit = AudioCaptureEngine.findQuietSplitOffset(in: snap.samples) {
+                            let chunkSamples = Array(snap.samples[0..<relSplit])
+                            let nextCursor = cursor + relSplit
+                            let lastTail = self.streamCommittedChunks.last.map { String($0.suffix(80)) } ?? ""
+                            let chunkPrompt = lastTail.isEmpty ? sessionPrompt : String("\(sessionPrompt) \(lastTail)".suffix(195))
+                            let modelForChunk = WhisperServerManager.resolveDefaultModelPath(preferred: self.activeSessionModelPath ?? self.state.settings.selectedWhisperModelPath)
+                            let langCode = Self.effectiveWhisperLangCode(modelPath: modelForChunk, language: self.activeSessionLanguage ?? self.state.settings.language)
+                            self.inFlightChunkTask = Task { @MainActor [weak self] in
+                                guard let self else { return }
+                                defer { self.inFlightChunkTask = nil }
+                                let tmpURL = FileManager.default.temporaryDirectory
+                                    .appendingPathComponent("wiperflow-chunk-\(UUID().uuidString).wav")
+                                defer { try? FileManager.default.removeItem(at: tmpURL) }
+                                do {
+                                    let normalized = AudioCaptureEngine.normalizeSpeechSamples(chunkSamples)
+                                    try AudioCaptureEngine.writeWAVFile(samples: normalized, sampleRate: 16_000, to: tmpURL)
+                                    let res = try await self.asrRouter.whisperServer.transcribe(
+                                        wavURL: tmpURL,
+                                        language: langCode,
+                                        translateToEnglish: false,
+                                        initialPrompt: chunkPrompt
+                                    )
+                                    guard !Task.isCancelled else { return }
+                                    let text = res.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !text.isEmpty {
+                                        self.streamCommittedChunks.append(text)
+                                    }
+                                    self.streamChunkCursor = nextCursor
+                                    if !self.streamCommittedChunks.isEmpty {
+                                        self.state.partialTranscript = self.streamCommittedChunks.joined(separator: " ")
+                                        self.pushHUDUpdate()
+                                    }
+                                    DiagnosticLog.write("StreamChunk OK cursor=\(nextCursor) ms=\(Int(res.latencyMs)) chars=\(text.count)")
+                                } catch {
+                                    if !Task.isCancelled {
+                                        self.streamChunkFailed = true
+                                        DiagnosticLog.write("StreamChunk fallback to full WAV: \(error.localizedDescription)")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     try? await Task.sleep(for: .milliseconds(100))
                 }
             }
@@ -799,7 +901,14 @@ public final class AppCoordinator {
         let dictEntries = state.dictionaryEntries
         let snippetEntries = state.snippets
         let styleProfiles = state.styleProfiles
-        let whisperPrompt = DeterministicTextProcessor.buildWhisperPrompt(from: dictEntries, context: context, language: settings.language)
+        let overrideModel = activeSessionModelPath
+        let overrideLang = activeSessionLanguage
+        let pendingChunk = inFlightChunkTask
+        let whisperPrompt = DeterministicTextProcessor.buildWhisperPrompt(
+            from: dictEntries,
+            context: context,
+            language: overrideLang ?? settings.language
+        )
 
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -810,13 +919,76 @@ public final class AppCoordinator {
             }
 
             do {
-                let asrResult = try await self.asrRouter.transcribe(
-                    wavURL: captured.wavURL,
-                    durationSec: captured.durationSec,
-                    mode: mode,
-                    settings: settings,
-                    dictionaryPrompt: whisperPrompt
-                )
+                if let pendingChunk {
+                    await pendingChunk.value
+                }
+
+                // Fast tail-stitch path when background chunked streaming already transcribed earlier segments!
+                let asrResult: ASRResult
+                if !self.streamCommittedChunks.isEmpty && !self.streamChunkFailed && self.streamChunkCursor > 0 && self.streamChunkCursor <= captured.samples.count {
+                    let tailStart = CFAbsoluteTimeGetCurrent()
+                    let tailSamples = Array(captured.samples[self.streamChunkCursor..<captured.samples.count])
+                    var stitched = self.streamCommittedChunks
+                    var tailEngine = "Whisper Local (Metal)"
+                    var tailLang = (overrideLang ?? settings.language).whisperCode
+
+                    if tailSamples.count >= 4_000 {
+                        let tailURL = FileManager.default.temporaryDirectory
+                            .appendingPathComponent("wiperflow-tail-\(UUID().uuidString).wav")
+                        defer { try? FileManager.default.removeItem(at: tailURL) }
+                        do {
+                            // captured.samples is already normalized by AudioCaptureEngine.stopRecording!
+                            try AudioCaptureEngine.writeWAVFile(samples: tailSamples, sampleRate: 16_000, to: tailURL)
+                            let lastTail = self.streamCommittedChunks.last.map { String($0.suffix(80)) } ?? ""
+                            let tailPrompt = lastTail.isEmpty ? whisperPrompt : String("\(whisperPrompt) \(lastTail)".suffix(195))
+                            let tailRes = try await self.asrRouter.transcribe(
+                                wavURL: tailURL,
+                                durationSec: Double(tailSamples.count) / 16_000.0,
+                                mode: mode,
+                                settings: settings,
+                                dictionaryPrompt: tailPrompt,
+                                modelPathOverride: overrideModel,
+                                languageOverride: overrideLang
+                            )
+                            tailEngine = tailRes.engineUsed
+                            tailLang = tailRes.detectedLanguage
+                            let trimmedTail = tailRes.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !trimmedTail.isEmpty {
+                                stitched.append(trimmedTail)
+                            }
+                        } catch {
+                            stitched = []
+                            DiagnosticLog.write("StreamTail failed, falling back to full WAV: \(error.localizedDescription)")
+                        }
+                    }
+
+                    let combined = stitched.joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !combined.isEmpty {
+                        let tailMs = (CFAbsoluteTimeGetCurrent() - tailStart) * 1000.0
+                        asrResult = ASRResult(text: combined, engineUsed: tailEngine, detectedLanguage: tailLang, latencyMs: tailMs)
+                        DiagnosticLog.write("StreamStitch OK chunks=\(self.streamCommittedChunks.count) tailMs=\(Int(tailMs))")
+                    } else {
+                        asrResult = try await self.asrRouter.transcribe(
+                            wavURL: captured.wavURL,
+                            durationSec: captured.durationSec,
+                            mode: mode,
+                            settings: settings,
+                            dictionaryPrompt: whisperPrompt,
+                            modelPathOverride: overrideModel,
+                            languageOverride: overrideLang
+                        )
+                    }
+                } else {
+                    asrResult = try await self.asrRouter.transcribe(
+                        wavURL: captured.wavURL,
+                        durationSec: captured.durationSec,
+                        mode: mode,
+                        settings: settings,
+                        dictionaryPrompt: whisperPrompt,
+                        modelPathOverride: overrideModel,
+                        languageOverride: overrideLang
+                    )
+                }
 
                 let rawText = asrResult.text.trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !rawText.isEmpty else {
@@ -998,6 +1170,11 @@ public final class AppCoordinator {
     public func cancelDictation(silent: Bool = false) {
         recordingTimerTask?.cancel()
         recordingTimerTask = nil
+        inFlightChunkTask?.cancel()
+        inFlightChunkTask = nil
+        streamCommittedChunks = []
+        streamChunkCursor = 0
+        streamChunkFailed = false
         audioEngine.cancelRecording(keepPreRollRunning: false)
         Task { await asrRouter.cancelLivePreview() }
         hotkeyManager.syncRecordingState(isRecording: false, isHandsFree: false)
@@ -1432,6 +1609,143 @@ public final class AppCoordinator {
     public func openRecordingsFolder() {
         let dir = Self.recordingsDirectoryURL()
         NSWorkspace.shared.open(dir)
+    }
+
+    // MARK: - Launch at Login, Mic Test & Onboarding
+
+    public func refreshLaunchAtLoginStatus() {
+        if #available(macOS 13.0, *) {
+            if SMAppService.mainApp.status == .enabled {
+                state.launchAtLoginEnabled = true
+                return
+            }
+        }
+        // Check System Events fallback for ad-hoc signed builds.
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", "tell application \"System Events\" to exists login item \"WiperFlow\""]
+            let pipe = Pipe()
+            proc.standardOutput = pipe
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+            let out = String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            Task { @MainActor [weak self] in
+                self?.state.launchAtLoginEnabled = (out == "true")
+            }
+        }
+    }
+
+    public func setLaunchAtLogin(_ enabled: Bool) {
+        var smWorked = false
+        if #available(macOS 13.0, *) {
+            do {
+                if enabled {
+                    try SMAppService.mainApp.register()
+                } else {
+                    try SMAppService.mainApp.unregister()
+                }
+                smWorked = true
+            } catch {
+                smWorked = false
+            }
+        }
+        if !smWorked {
+            let script: String
+            if enabled {
+                let appPath = Bundle.main.bundlePath.hasSuffix(".app") ? Bundle.main.bundlePath : "/Applications/WiperFlow.app"
+                script = "tell application \"System Events\" to if not (exists login item \"WiperFlow\") then make login item at end with properties {name:\"WiperFlow\", path:\"\(appPath)\", hidden:false}"
+            } else {
+                script = "tell application \"System Events\" to if exists login item \"WiperFlow\" then delete login item \"WiperFlow\""
+            }
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+            proc.arguments = ["-e", script]
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            proc.waitUntilExit()
+        }
+        state.launchAtLoginEnabled = enabled
+        state.showToast(enabled ? "WiperFlow will launch automatically at login" : "Removed WiperFlow from Login Items")
+    }
+
+    public func toggleMicTest() {
+        if state.isTestingMic {
+            stopMicTest()
+        } else {
+            guard state.phase != .recording && state.phase != .warmingUp else { return }
+            do {
+                try audioEngine.startRecording(preferredMicUID: state.settings.preferredMicUID)
+                state.isTestingMic = true
+                micTestTimeoutTask?.cancel()
+                micTestTimeoutTask = Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(15))
+                    guard !Task.isCancelled else { return }
+                    self?.stopMicTest()
+                }
+            } catch {
+                state.showToast("Mic test failed: \(error.localizedDescription)")
+            }
+        }
+    }
+
+    private func stopMicTest() {
+        micTestTimeoutTask?.cancel()
+        micTestTimeoutTask = nil
+        guard state.isTestingMic else { return }
+        state.isTestingMic = false
+        audioEngine.cancelRecording(keepPreRollRunning: false)
+    }
+
+    public func downloadRecommendedModels() async {
+        guard !state.isDownloadingOnboardingModels else { return }
+        state.isDownloadingOnboardingModels = true
+        defer { state.isDownloadingOnboardingModels = false }
+
+        refreshEngineMeta()
+        let wanted = ["apex-hinglish-q5_0", "silero-vad-v5.1.2"]
+        for modelID in wanted {
+            if let model = state.installedModels.first(where: { $0.id == modelID && !$0.isInstalled }) {
+                await downloadModel(model)
+            }
+        }
+        refreshEngineMeta()
+        await restartWhisperServer()
+    }
+
+    private static func resolveModelOverride(for preferred: PreferredSpeedMode) -> (modelPath: String, language: DictationLanguage)? {
+        guard preferred != .inherit else { return nil }
+        let modelsDir = FileManager.default.homeDirectoryForCurrentUser.path + "/Library/Application Support/WiperFlow/models"
+        let fm = FileManager.default
+        switch preferred {
+        case .inherit:
+            return nil
+        case .hinglish:
+            let cands = [
+                "\(modelsDir)/ggml-apex-hinglish-q5_0.bin",
+                "\(modelsDir)/ggml-hinglish-swift-q5_1.bin",
+                "\(modelsDir)/ggml-small-q5_1.bin"
+            ]
+            guard let found = cands.first(where: { fm.fileExists(atPath: $0) }) else { return nil }
+            return (found, .hinglish)
+        case .fastEN:
+            let cands = [
+                "\(modelsDir)/ggml-small-q5_1.bin",
+                "\(modelsDir)/ggml-small.en-q5_1.bin",
+                "\(modelsDir)/ggml-base.en.bin"
+            ]
+            guard let found = cands.first(where: { fm.fileExists(atPath: $0) }) else { return nil }
+            return (found, .englishIN)
+        }
+    }
+
+    private static func effectiveWhisperLangCode(modelPath: String?, language: DictationLanguage) -> String {
+        let lower = URL(fileURLWithPath: modelPath ?? "").lastPathComponent.lowercased()
+        if (lower.contains("apex-hinglish") || lower.contains("hinglish-swift")) && language == .hinglish {
+            return "en"
+        }
+        return language.whisperCode
     }
 
     private func saveRecoveryRecord(

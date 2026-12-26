@@ -433,6 +433,76 @@ public final class AudioCaptureEngine: @unchecked Sendable {
         return Date().timeIntervalSince(start)
     }
 
+    /// Returns a non-destructive copy of captured 16 kHz mono samples starting at `sampleOffset`
+    /// while recording continues, keeping the full lossless recording intact for final backup.
+    public func snapshotSamples(from sampleOffset: Int) -> (samples: [Float], totalCount: Int) {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        let total = capturedSamples.count
+        let clamped = max(0, min(sampleOffset, total))
+        guard _isRecording, clamped < total else {
+            return ([], total)
+        }
+        return (Array(capturedSamples[clamped..<total]), total)
+    }
+
+    /// Finds a natural quiet pause offset to split long recordings for background chunked streaming.
+    /// Returns `nil` when shorter than `minChunkSamples` (zero overhead on short dictations).
+    public static func findQuietSplitOffset(
+        in samples: [Float],
+        minChunkSamples: Int = 160_000,
+        hardMaxSamples: Int = 320_000,
+        sampleRate: Int = 16_000
+    ) -> Int? {
+        let count = samples.count
+        guard count >= minChunkSamples else { return nil }
+
+        // 1. Scan backwards across the trailing 2.5s in 0.35s windows for a natural quiet pause (RMS < 0.014).
+        let pauseWin = max(1, Int(Double(sampleRate) * 0.35))
+        let searchSpan = min(count - minChunkSamples / 2, Int(Double(sampleRate) * 2.5))
+        let searchStart = max(0, count - searchSpan)
+        if count - pauseWin >= searchStart {
+            var pos = count - pauseWin
+            while pos >= searchStart {
+                var sumSq: Double = 0
+                for i in pos..<(pos + pauseWin) {
+                    let s = Double(samples[i])
+                    sumSq += s * s
+                }
+                let rms = sqrt(sumSq / Double(pauseWin))
+                if rms < 0.014 {
+                    return pos + (pauseWin / 2)
+                }
+                pos -= pauseWin / 2
+            }
+        }
+
+        // 2. If user talks non-stop past hardMaxSamples (20s), split at the quietest 0.25s dip in the trailing 3.0s.
+        if count >= hardMaxSamples {
+            let dipWin = max(1, Int(Double(sampleRate) * 0.25))
+            let dipStart = max(0, count - Int(Double(sampleRate) * 3.0))
+            var bestOffset = count - (dipWin / 2)
+            var bestRMS = Double.greatestFiniteMagnitude
+            var pos = dipStart
+            while pos + dipWin <= count {
+                var sumSq: Double = 0
+                for i in pos..<(pos + dipWin) {
+                    let s = Double(samples[i])
+                    sumSq += s * s
+                }
+                let rms = sqrt(sumSq / Double(dipWin))
+                if rms < bestRMS {
+                    bestRMS = rms
+                    bestOffset = pos + (dipWin / 2)
+                }
+                pos += dipWin / 2
+            }
+            return bestOffset
+        }
+
+        return nil
+    }
+
     // MARK: - Buffer Processing
 
     private func handleIncomingBuffer(_ buffer: AVAudioPCMBuffer) {
