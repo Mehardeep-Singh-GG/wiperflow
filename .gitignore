@@ -1,0 +1,14 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.bin
+*.wav
+*.aiff
+*.log
+.env
+.env.*
+xcuserdata/
